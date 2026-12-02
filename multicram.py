@@ -1,0 +1,324 @@
+"""Multicram: one app, three tabs.
+Host = your OBS goes live. Guest = you join someone else's show. Record = offline multicam recordings."""
+import asyncio
+import json
+import os
+import sys
+import threading
+import webbrowser
+
+from aiohttp import web
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "guest"))
+
+import host.multicram_host as H  # noqa: E402
+from multicram_guest import GuestServer  # noqa: E402
+from app_shell import SHELL_HTML  # noqa: E402
+from record.room import RecordRoom  # noqa: E402
+from record.record_ui import RECORD_HTML  # noqa: E402
+
+PORT = H.DEFAULT_DOCK_PORT  # 8787: the window and the OBS dock (http://127.0.0.1:8787/host/)
+
+
+def app_dir():
+    return os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else ROOT
+
+
+class Shared(dict):
+    """App-wide settings shared by both tabs and the OBS dock."""
+    path = os.path.join(app_dir(), "multicram.json")
+
+    def __init__(self):
+        super().__init__(theme="system", tab="")
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self.update({k: v for k, v in json.load(f).items() if k in ("theme", "tab")})
+        except (OSError, ValueError):
+            pass
+
+    def set(self, key, value):
+        self[key] = value
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(dict(self), f, indent=2)
+        except OSError:
+            pass
+
+
+class JsonFile(dict):
+    """A dict saved to disk (Record mode settings)."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                self.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(dict(self), f, indent=2)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+
+class MulticramApp:
+    record_path = os.path.join(app_dir(), "multicram_record.json")
+
+    def __init__(self, port=PORT):
+        self.port = port
+        self.shared = Shared()
+        hcfg = H.load_config()
+        self.host = H.HostApp(hcfg)
+        self.guest = GuestServer()
+        self.host.shared = self.guest.shared = self.shared
+        self.rcfg = JsonFile(self.record_path)
+        self.room = RecordRoom(self.rcfg, self.rcfg.save, lambda: (self.host.cfg.get("public_host"),
+                                                                    self.host.cfg["control_port"]), note=H.log)
+        in_room = lambda: self.room.rig.inside or self.room.open or self.room.role == "guest" and self.room.link_status == "in room"  # noqa: E731
+        self.host.guest_busy = lambda: self.guest.core.active or self.guest.core.busy or in_room()
+        self.guest.hosting_busy = lambda: self.host.enabled or in_room()
+        self.room.busy_elsewhere = lambda: ("This PC is hosting a live show (Host tab). Turn hosting off first." if self.host.enabled else
+                                            "This PC is connected as a live guest (Guest tab). Disconnect first."
+                                            if self.guest.core.active else "")
+        self.host.public_ensure = self.ensure_public
+        self._public = None
+        self.rec_clients = set()
+        self.window = None
+
+    # ------------------------------------------------------------ the one public port (live + record)
+    async def ensure_public(self):
+        if self._public is not None:
+            return ""
+        app = web.Application()
+        app.router.add_get("/multicram", self.host.guest_handler)
+        app.router.add_get("/record", self.room.ws_handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        port = self.host.cfg["control_port"]
+        try:
+            await web.TCPSite(runner, "0.0.0.0", port).start()
+        except OSError as e:
+            await runner.cleanup()
+            return f"Couldn't open port {port} ({e.strerror}). Is another copy of Multicram open?"
+        self._public = runner
+        return ""
+
+    # ------------------------------------------------------------ Record tab
+    async def rec_page(self, request):
+        return web.Response(text=RECORD_HTML, content_type="text/html")
+
+    async def rec_preview(self, request):
+        jpg = await self.room.preview_jpeg(request.query.get("pid", "host"))
+        if not jpg:
+            return web.Response(status=204)
+        return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    def rec_state(self):
+        st = self.room.state()
+        st["theme"] = self.shared["theme"]
+        return st
+
+    async def rec_ws(self, request):
+        ws = web.WebSocketResponse(heartbeat=10)
+        await ws.prepare(request)
+        self.rec_clients.add(ws)
+        try:
+            await ws.send_str(json.dumps(self.rec_state()))
+            async for msg in ws:
+                if msg.type == web.WSMsgType.TEXT:
+                    try:
+                        await self.rec_command(ws, json.loads(msg.data))
+                    except Exception as e:
+                        await ws.send_json({"type": "toast", "ok": False, "msg": str(e)})
+        finally:
+            self.rec_clients.discard(ws)
+        return ws
+
+    async def rec_command(self, ws, m):
+        cmd, room, c = m.get("cmd"), self.room, self.rcfg
+        busy = room.busy_elsewhere()
+        if cmd == "role":
+            if m.get("role") in ("host", "guest", ""):
+                if room.role == "host" and room.open:
+                    await room.close_room()
+                if room.role == "guest" and m.get("role") != "guest":
+                    await room.leave_room()
+                room.role = m["role"]
+                c["rec_role"] = room.role
+                c.save()
+        elif cmd == "open_room":
+            if busy:
+                raise RuntimeError(busy)
+            err = await self.ensure_public()
+            if err:
+                raise RuntimeError(err)
+            if not self.host.cfg.get("public_host"):
+                asyncio.create_task(self.host.detect_public_ip())
+            await room.open_room()
+        elif cmd == "close_room":
+            await room.close_room()
+        elif cmd == "format":
+            await room.set_format(m.get("format"), m.get("fps"), m.get("quality"))
+        elif cmd == "preview_fps":
+            await room.set_preview_fps(m.get("fps", 2))
+        elif cmd == "source":
+            if room.rig.inside:
+                raise RuntimeError("Your OBS is in recording mode. End the session to change your sources.")
+            res = await room.rig.source(m.get("role"), m.get("mode", ""), m.get("value"))
+            await ws.send_json({"type": "rec_items", "role": m.get("role"), "mode": m.get("mode"), **res})
+        elif cmd == "settings":
+            for k in ("rec_name", "rec_folder", "rec_encoder"):
+                if k in m:
+                    c[k] = str(m[k]).strip()
+            if "rec_beeps" in m:
+                c["rec_beeps"] = bool(m["rec_beeps"])
+            c.save()
+        elif cmd == "pick_folder":
+            folder = await self.pick_folder(c.get("rec_folder"))
+            if folder:
+                c["rec_folder"] = folder
+                c.save()
+        elif cmd == "record_start":
+            if busy:
+                raise RuntimeError(busy)
+            await room.record_start()
+        elif cmd == "record_stop":
+            await room.record_stop()
+        elif cmd == "record_cancel":
+            await room.record_cancel()
+        elif cmd == "pick_list":
+            await ws.send_json({"type": "rec_windows", **await room.rig.game_choices()})
+        elif cmd == "pick_game":
+            await room.pick_game(m.get("value"))
+        elif cmd == "join":
+            if busy:
+                raise RuntimeError(busy)
+            await room.join(m.get("invite", ""), m.get("name", ""))
+        elif cmd == "leave":
+            await room.leave_room()
+        elif cmd == "check_obs":
+            await room.rig.ensure_obs()
+
+    async def pick_folder(self, start):
+        """Native folder picker when the app window is available; otherwise the text box is used."""
+        try:
+            import webview
+            win = self.window or (webview.windows[0] if webview.windows else None)
+        except Exception:
+            win = None
+        if win is None:
+            return None
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, lambda: win.create_file_dialog(webview.FOLDER_DIALOG, directory=start or ""))
+        return res[0] if res else None
+
+    async def rec_push_loop(self):
+        while True:
+            await asyncio.sleep(0.25)
+            if not self.rec_clients:
+                continue
+            payload = json.dumps(self.rec_state())
+            for ws in list(self.rec_clients):
+                try:
+                    await ws.send_str(payload)
+                except Exception:
+                    self.rec_clients.discard(ws)
+
+    async def shell(self, request):
+        return web.Response(text=SHELL_HTML, content_type="text/html")
+
+    async def status(self, request):
+        h, g = self.host, self.guest.core
+        return web.json_response({
+            "theme": self.shared["theme"], "tab": self.shared["tab"],
+            "host_enabled": h.enabled, "host_on_air": h.enabled and h.streaming and h.program_scene == H.SCENE_MULTICAM,
+            "guest_active": g.active, "guest_live": g.active and g.tally["live"] and g.tally["on_air"],
+            "rec_active": self.room.open or self.room.link_status == "in room",
+            "rec_recording": self.room.rig.recording,
+        })
+
+    async def settings(self, request):
+        data = await request.json()
+        if data.get("theme") in ("system", "light", "dark"):
+            self.shared.set("theme", data["theme"])
+        if data.get("tab") in ("host", "guest", "record"):
+            self.shared.set("tab", data["tab"])
+        return web.json_response({"ok": True})
+
+    async def start(self):
+        app = web.Application()
+        app.router.add_get("/", self.shell)
+        app.router.add_get("/app/status", self.status)
+        app.router.add_post("/app/settings", self.settings)
+        self.host.add_routes(app, "/host")
+        self.guest.add_routes(app, "/guest")
+        app.router.add_get("/record", lambda r: web.HTTPFound("/record/"))
+        app.router.add_get("/record/", self.rec_page)
+        app.router.add_get("/record/ws", self.rec_ws)
+        app.router.add_get("/record/preview", self.rec_preview)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", self.port).start()
+        asyncio.create_task(self.host.dock_push_loop())
+        asyncio.create_task(self.host.obs_probe_loop())
+        self.guest.start_background()
+        asyncio.create_task(self.rec_push_loop())
+        asyncio.create_task(self.room.rig.recover())
+        if self.room.role == "guest" and self.rcfg.get("rec_invite"):
+            try:
+                await self.room.join(self.rcfg["rec_invite"], self.rcfg.get("rec_name", ""))
+            except Exception:
+                pass
+        if self.host.cfg.get("hosting_enabled"):
+            await self.host.start_hosting()
+        return f"http://127.0.0.1:{self.port}/"
+
+    async def shutdown(self):
+        if self.room.open:
+            await self.room.close_room()
+        elif self.room.role == "guest":
+            await self.room.leave_room()
+        if self.guest.core.active:
+            await self.guest.core.disconnect()  # put the guest's OBS back how it was
+        await self.host.stop_hosting(remember=False)
+
+
+def main():
+    mc = MulticramApp()
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    try:
+        url = asyncio.run_coroutine_threadsafe(mc.start(), loop).result(timeout=15)
+    except OSError:
+        url = f"http://127.0.0.1:{PORT}/"  # already running: just open another window onto it
+    try:
+        import webview  # pywebview (Edge WebView2 on Windows)
+    except ImportError:
+        webview = None
+    if webview is None:
+        webbrowser.open(url)
+        print("Multicram is running at", url, "- press Ctrl+C to quit")
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+    else:
+        mc.window = webview.create_window("Multicram", url, width=1120, height=880, min_size=(400, 600),
+                                          confirm_close=True, background_color="#1C1F26")
+        webview.start()
+    try:
+        asyncio.run_coroutine_threadsafe(mc.shutdown(), loop).result(timeout=20)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()

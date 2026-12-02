@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+# per-PC settings the app writes next to itself
+multicram_*.json

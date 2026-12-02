@@ -1,0 +1,35 @@
+# Every push to main: build Multicram.exe on GitHub's Windows machines and publish it as the
+# newest release.
+# The download link https://github.com/<owner>/<repo>/releases/latest/download/Multicram.exe
+# always points at the newest build.
+name: Build and publish Multicram
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip aiohttp pywebview pyinstaller
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --name Multicram --paths . --paths guest multicram.py
+      - name: Source zip
+        run: git archive --format=zip --prefix=multicram/ -o Multicram-source.zip HEAD
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Multicram build ${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          make_latest: true
+          files: |
+            dist/Multicram.exe
+            Multicram-source.zip
