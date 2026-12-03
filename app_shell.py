@@ -35,6 +35,16 @@ body{padding:0;display:flex;flex-direction:column;min-height:0;height:100vh;over
 .updp .bar i{display:block;height:100%;background:var(--green);width:0}
 .updp .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .updp .err{color:var(--red);font-size:14px;margin-top:8px}
+.updm{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:16px;background:rgba(8,10,14,.55)}
+.updm[hidden]{display:none}
+.updm .box{width:min(460px,100%);max-height:88vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-panel);padding:20px;box-shadow:var(--shadow)}
+.updm h2{display:flex;align-items:center;gap:10px;font:700 30px/1.05 var(--cond);margin:0 0 6px}
+.updm h2 i{width:12px;height:12px;border-radius:50%;background:var(--green);flex:none}
+.updm .notes{white-space:pre-wrap;font-size:14px;max-height:200px;overflow:auto;background:var(--well,var(--bg));border:1px solid var(--line-soft);border-radius:8px;padding:10px;margin:12px 0}
+.updm .bar{height:8px;border-radius:4px;background:var(--line-soft);overflow:hidden;margin:12px 0}
+.updm .bar i{display:block;height:100%;background:var(--green);width:0}
+.updm .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-top:14px}
+.updm .err{color:var(--red);font-size:14px;margin-top:8px}
 """
 
 SHELL_BODY = r"""
@@ -55,6 +65,14 @@ SHELL_BODY = r"""
   <span id="themeSwitch"></span>
   <button type="button" class="info" data-tip="Theme|Auto follows your Windows light/dark setting. Light and Dark force one. This applies to the whole app and the OBS dock.">i</button>
 </header>
+<div class="updm" id="updm" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="updm_t">
+  <h2 id="updm_t"><i aria-hidden="true"></i><span id="updm_name"></span></h2>
+  <div class="small dim" id="updm_sub"></div>
+  <div class="notes" id="updm_notes" hidden></div>
+  <div class="bar" id="updm_bar" hidden><i id="updm_fill"></i></div>
+  <div class="err" id="updm_err" hidden></div>
+  <div class="row"><button type="button" class="btn" id="updm_later">Later</button><button type="button" class="btn primary" id="updm_go">Install and restart</button></div>
+</div></div>
 <div class="frames">
   <iframe id="f_host" title="Host" src="/host/?embedded=1" hidden></iframe>
   <iframe id="f_guest" title="Guest" src="/guest/?embedded=1" hidden></iframe>
@@ -97,8 +115,21 @@ poll();
 /* ---------- Check for updates ---------- */
 let U=null,updErr='';
 const upost=p=>fetch(p,{method:'POST'}).then(r=>r.json());
+let popped=null,modalOpen=false;
+function renderModal(){
+  const u=U,m=$('updm');m.hidden=!modalOpen;if(!modalOpen||!u)return;
+  $('updm_name').textContent=u.restarting?'Restarting…':(u.installing?'Downloading '+(u.latest_name||'the update')+'…':(u.latest_name||'A new build')+' is out');
+  $('updm_sub').textContent=u.restarting?'Multicram will open again in a moment.':(u.installing?'This takes a few seconds.':'You have build '+u.build+'. Installing closes Multicram, updates it and opens it again; your settings stay.');
+  $('updm_notes').hidden=!(u.notes&&!u.installing&&!u.restarting);$('updm_notes').textContent=u.notes||'';
+  $('updm_bar').hidden=!(u.installing||u.restarting);$('updm_fill').style.width=(u.restarting?100:(u.progress||0))+'%';
+  const err=updErr||u.error;$('updm_err').hidden=!err;$('updm_err').textContent=err||'';
+  $('updm_go').hidden=$('updm_later').hidden=!!(u.installing||u.restarting);
+}
+function maybePop(s){
+  const u=s.update;if(!u||!u.available||!u.frozen||u.installing||u.restarting||s.update_busy)return;
+  if(popped===u.latest)return;popped=u.latest;modalOpen=true;$('updp').hidden=true;renderModal();$('updm_go').focus()}
 function renderUpd(){
-  const u=U;if(!u)return;
+  const u=U;if(!u)return;renderModal();
   const b=$('upd');b.className='btn'+(u.available?' new':'');b.textContent=u.checking?'Checking…':(u.installing?'Updating…':(u.available?'Update available':'Check for updates'));
   if($('updp').hidden)return;
   let t,sub='';
@@ -120,12 +151,14 @@ function renderUpd(){
 async function updCheck(){updErr='';U=Object.assign({},U||{},{checking:true});renderUpd();try{U=await upost('/app/update/check')}catch(e){updErr='Couldn’t reach Multicram.'}renderUpd()}
 $('upd').onclick=()=>{const p=$('updp'),open=p.hidden;p.hidden=!open;$('upd').setAttribute('aria-expanded',open);if(open)updCheck()};
 $('upd_again').onclick=updCheck;
-$('upd_go').onclick=async()=>{updErr='';$('upd_go').disabled=true;
-  try{const r=await upost('/app/update/install');if(!r.ok)updErr=r.error;else{$('upd_t').textContent='Restarting…';$('upd_sub').textContent='Multicram will open again in a moment.'}}catch(e){}
-  renderUpd()};
+async function updInstall(){updErr='';$('upd_go').disabled=$('updm_go').disabled=true;
+  try{const r=await upost('/app/update/install');if(!r.ok)updErr=r.error}catch(e){}
+  $('upd_go').disabled=$('updm_go').disabled=false;renderUpd()}
+$('upd_go').onclick=updInstall;$('updm_go').onclick=updInstall;
+$('updm_later').onclick=()=>{modalOpen=false;updErr='';renderModal()};
 document.addEventListener('click',e=>{if(!e.target.closest('.upd'))$('updp').hidden=true});
-document.addEventListener('keydown',e=>{if(e.key==='Escape')$('updp').hidden=true});
-(function updLoop(){fetch('/app/status',{cache:'no-store'}).then(r=>r.json()).then(s=>{if(s.update){U=s.update;renderUpd()}}).catch(()=>{}).finally(()=>setTimeout(updLoop,1000))})();
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('updp').hidden=true;if(modalOpen&&U&&!U.installing&&!U.restarting){modalOpen=false;renderModal()}}});
+(function updLoop(){fetch('/app/status',{cache:'no-store'}).then(r=>r.json()).then(s=>{if(s.update){U=s.update;maybePop(s);renderUpd()}}).catch(()=>{}).finally(()=>setTimeout(updLoop,1000))})();
 """
 
 SHELL_HTML = ("<!DOCTYPE html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><title>Multicram</title>"

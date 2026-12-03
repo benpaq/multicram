@@ -122,7 +122,8 @@ class Updater:
                 except OSError:
                     pass
 
-    async def background(self, first_delay=8, every=6 * 3600):
+    async def background(self, first_delay=0, every=6 * 3600):
+        """Checks the moment the app opens, then every few hours while it stays open."""
         await asyncio.sleep(first_delay)
         while True:
             await self.check(quiet=True)

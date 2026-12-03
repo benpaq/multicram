@@ -246,6 +246,7 @@ class MulticramApp:
             "rec_active": self.room.open or self.room.link_status == "in room",
             "rec_recording": self.room.rig.recording,
             "update": self.updater.state,
+            "update_busy": self.update_busy(),
         })
 
     def update_busy(self):
