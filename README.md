@@ -214,6 +214,9 @@ With **Whole screen** and *Record the game's sound*, the question picks which ga
 
 **Ports:** only TCP 9001 on the host, the same port live mode uses. The Record room and live hosting can't run at the same time.
 
+## Updates
+Click **Check for updates** at the top of the window. If there's a newer build, you'll see what's new and an **Install and restart** button: Multicram downloads the new exe, swaps it in, and reopens with your settings. It also checks quietly once at startup; the button turns green when an update is waiting. Stop any live show or leave the recording room first. Everything is also at https://downloads.armeniabot.com
+
 ## Troubleshooting
 - **Guest video says "waiting" while the guest is connected:** UDP 9000 isn't forwarded, or Windows Firewall is blocking it.
 - **Guest tab says "can't reach host":** TCP 9001 isn't forwarded, or the host hasn't clicked Start hosting.

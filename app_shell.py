@@ -23,6 +23,18 @@ body{padding:0;display:flex;flex-direction:column;min-height:0;height:100vh;over
 .choice:hover{border-color:var(--ink)}
 .choice b{display:block;font:700 24px/1 var(--cond);margin-bottom:8px}
 .choice span{color:var(--dim);font-size:14px}
+.upd{position:relative}
+.upd>button{padding:5px 12px;font-size:14px;display:inline-flex;align-items:center;gap:7px}
+.upd>button.new{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+.upd>button.new::before{content:"";width:8px;height:8px;border-radius:50%;background:#fff}
+.updp{position:absolute;right:0;top:calc(100% + 8px);width:min(380px,92vw);z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-panel);padding:16px;box-shadow:var(--shadow)}
+.updp[hidden]{display:none}
+.updp h3{font:700 24px/1.05 var(--cond);margin:0 0 6px}
+.updp .notes{white-space:pre-wrap;font-size:14px;max-height:180px;overflow:auto;background:var(--well,var(--bg));border:1px solid var(--line-soft);border-radius:8px;padding:10px;margin:10px 0}
+.updp .bar{height:8px;border-radius:4px;background:var(--line-soft);overflow:hidden;margin:10px 0}
+.updp .bar i{display:block;height:100%;background:var(--green);width:0}
+.updp .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.updp .err{color:var(--red);font-size:14px;margin-top:8px}
 """
 
 SHELL_BODY = r"""
@@ -32,6 +44,14 @@ SHELL_BODY = r"""
     <div class="seg" role="tablist" aria-label="Role"><button role="tab" data-role="host" aria-pressed="false">Host</button><button role="tab" data-role="guest" aria-pressed="false">Guest</button><button role="tab" data-role="record" aria-pressed="false">Record</button></div>
     <button type="button" class="info" data-tip="Host or Guest|Host: your OBS goes live and your guest's video comes in to you. Guest: you're joining someone else's show and your video goes out to them. Record: offline multicam recordings where everyone records locally in full quality. Most people only ever use one tab. The dot turns green while that side is running and red while it's on air.">i</button>
   </div>
+  <div class="upd"><button type="button" class="btn" id="upd" aria-expanded="false" aria-controls="updp">Check for updates</button>
+    <div class="updp" id="updp" hidden role="dialog" aria-labelledby="upd_t">
+      <h3 id="upd_t"></h3><div class="small dim" id="upd_sub"></div>
+      <div class="notes" id="upd_notes" hidden></div>
+      <div class="bar" id="upd_bar" hidden><i id="upd_fill"></i></div>
+      <div class="err" id="upd_err" hidden></div>
+      <div class="row"><button type="button" class="btn primary" id="upd_go" hidden>Install and restart</button><button type="button" class="btn" id="upd_again">Check again</button><a class="btn" id="upd_site" target="_blank" rel="noopener" hidden>Open downloads page</a></div>
+    </div></div>
   <span id="themeSwitch"></span>
   <button type="button" class="info" data-tip="Theme|Auto follows your Windows light/dark setting. Light and Dark force one. This applies to the whole app and the OBS dock.">i</button>
 </header>
@@ -73,6 +93,39 @@ async function poll(){
   }catch(e){}
   setTimeout(poll,500)}
 poll();
+
+/* ---------- Check for updates ---------- */
+let U=null,updErr='';
+const upost=p=>fetch(p,{method:'POST'}).then(r=>r.json());
+function renderUpd(){
+  const u=U;if(!u)return;
+  const b=$('upd');b.className='btn'+(u.available?' new':'');b.textContent=u.checking?'Checking…':(u.installing?'Updating…':(u.available?'Update available':'Check for updates'));
+  if($('updp').hidden)return;
+  let t,sub='';
+  if(u.restarting){t='Restarting…';sub='Multicram will open again in a moment.'}
+  else if(u.checking)t='Checking…';
+  else if(u.installing)t='Downloading '+(u.latest_name||'the update')+'…';
+  else if(u.available){t=(u.latest_name||'A new build')+' is out';sub='You have build '+u.build+'. Installing closes Multicram and opens the new one; your settings stay.'}
+  else if(!u.frozen){t='Running from source';sub='Updates install themselves in the Multicram.exe from the downloads page.'}
+  else if(u.latest!=null){t='You’re up to date';sub='Build '+u.build+' is the newest.'}
+  else{t='Check for updates';sub='You have build '+u.build+'.'}
+  $('upd_t').textContent=t;$('upd_sub').textContent=sub;
+  $('upd_notes').hidden=!(u.available&&u.notes);$('upd_notes').textContent=u.notes||'';
+  $('upd_bar').hidden=!u.installing;$('upd_fill').style.width=(u.progress||0)+'%';
+  const err=updErr||u.error;$('upd_err').hidden=!err;$('upd_err').textContent=err||'';
+  $('upd_go').hidden=!(u.available&&u.frozen)||u.installing;$('upd_go').disabled=u.installing;
+  $('upd_again').hidden=u.installing||u.checking||u.restarting;
+  $('upd_site').href=u.page;$('upd_site').hidden=!(err||!u.frozen);
+}
+async function updCheck(){updErr='';U=Object.assign({},U||{},{checking:true});renderUpd();try{U=await upost('/app/update/check')}catch(e){updErr='Couldn’t reach Multicram.'}renderUpd()}
+$('upd').onclick=()=>{const p=$('updp'),open=p.hidden;p.hidden=!open;$('upd').setAttribute('aria-expanded',open);if(open)updCheck()};
+$('upd_again').onclick=updCheck;
+$('upd_go').onclick=async()=>{updErr='';$('upd_go').disabled=true;
+  try{const r=await upost('/app/update/install');if(!r.ok)updErr=r.error;else{$('upd_t').textContent='Restarting…';$('upd_sub').textContent='Multicram will open again in a moment.'}}catch(e){}
+  renderUpd()};
+document.addEventListener('click',e=>{if(!e.target.closest('.upd'))$('updp').hidden=true});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('updp').hidden=true});
+(function updLoop(){fetch('/app/status',{cache:'no-store'}).then(r=>r.json()).then(s=>{if(s.update){U=s.update;renderUpd()}}).catch(()=>{}).finally(()=>setTimeout(updLoop,1000))})();
 """
 
 SHELL_HTML = ("<!DOCTYPE html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><title>Multicram</title>"

@@ -18,6 +18,7 @@ from multicram_guest import GuestServer  # noqa: E402
 from app_shell import SHELL_HTML  # noqa: E402
 from record.room import RecordRoom  # noqa: E402
 from record.record_ui import RECORD_HTML  # noqa: E402
+from common.updater import Updater, cleanup_old  # noqa: E402
 
 PORT = H.DEFAULT_DOCK_PORT  # 8787: the window and the OBS dock (http://127.0.0.1:8787/host/)
 
@@ -82,6 +83,7 @@ class MulticramApp:
         self.rcfg = JsonFile(self.record_path)
         self.room = RecordRoom(self.rcfg, self.rcfg.save, lambda: (self.host.cfg.get("public_host"),
                                                                     self.host.cfg["control_port"]), note=H.log)
+        self.updater = Updater(note=H.log)
         in_room = lambda: self.room.rig.inside or self.room.open or self.room.role == "guest" and self.room.link_status == "in room"  # noqa: E731
         self.host.guest_busy = lambda: self.guest.core.active or self.guest.core.busy or in_room()
         self.guest.hosting_busy = lambda: self.host.enabled or in_room()
@@ -243,7 +245,40 @@ class MulticramApp:
             "guest_active": g.active, "guest_live": g.active and g.tally["live"] and g.tally["on_air"],
             "rec_active": self.room.open or self.room.link_status == "in room",
             "rec_recording": self.room.rig.recording,
+            "update": self.updater.state,
         })
+
+    def update_busy(self):
+        h, g = self.host, self.guest.core
+        if h.enabled or g.active:
+            return "Stop your live show first (Host or Guest tab), then update."
+        if self.room.open or self.room.link_status == "in room" or self.room.rig.recording:
+            return "Leave the recording room first, then update."
+        return ""
+
+    async def update_check(self, request):
+        return web.json_response(await self.updater.check())
+
+    async def update_install(self, request):
+        why = self.update_busy()
+        if why:
+            return web.json_response({"ok": False, "error": why})
+        try:
+            exe = await self.updater.install()
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)})
+        asyncio.get_running_loop().call_later(0.4, self.restart_into, exe)
+        return web.json_response({"ok": True})
+
+    def restart_into(self, exe):
+        """Start the new exe (it waits for this one to let go of the port), then close this window."""
+        import subprocess
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([exe, "--after-update"], close_fds=True, creationflags=flags)
+        if self.window is not None:
+            self.window.destroy()
+        else:
+            os._exit(0)
 
     async def settings(self, request):
         data = await request.json()
@@ -258,6 +293,8 @@ class MulticramApp:
         app.router.add_get("/", self.shell)
         app.router.add_get("/app/status", self.status)
         app.router.add_post("/app/settings", self.settings)
+        app.router.add_post("/app/update/check", self.update_check)
+        app.router.add_post("/app/update/install", self.update_install)
         self.host.add_routes(app, "/host")
         self.guest.add_routes(app, "/guest")
         app.router.add_get("/record", lambda r: web.HTTPFound("/record/"))
@@ -272,6 +309,7 @@ class MulticramApp:
         self.guest.start_background()
         asyncio.create_task(self.rec_push_loop())
         asyncio.create_task(self.room.rig.recover())
+        asyncio.create_task(self.updater.background())
         if self.room.role == "guest" and self.rcfg.get("rec_invite"):
             try:
                 await self.room.join(self.rcfg["rec_invite"], self.rcfg.get("rec_name", ""))
@@ -292,12 +330,21 @@ class MulticramApp:
 
 
 def main():
+    cleanup_old()
     mc = MulticramApp()
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
-    try:
-        url = asyncio.run_coroutine_threadsafe(mc.start(), loop).result(timeout=15)
-    except OSError:
+    after_update = "--after-update" in sys.argv
+    url = None
+    for attempt in range(60 if after_update else 1):
+        try:
+            url = asyncio.run_coroutine_threadsafe(mc.start(), loop).result(timeout=15)
+            break
+        except OSError:
+            if after_update:   # the old version is still shutting down; wait for it to free the port
+                import time
+                time.sleep(0.5)
+    if url is None:
         url = f"http://127.0.0.1:{PORT}/"  # already running: just open another window onto it
     try:
         import webview  # pywebview (Edge WebView2 on Windows)
