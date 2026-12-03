@@ -21,14 +21,21 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install tools (PyInstaller with a freshly compiled launcher)
-        # A launcher compiled from source doesn't match the prebuilt one antivirus engines
-        # have seen in malware, which avoids most false "virus detected" warnings.
-        env:
-          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        # A launcher compiled here doesn't match the prebuilt one antivirus engines have seen in
+        # malware, which avoids most false "virus detected" warnings. pip alone reuses the prebuilt
+        # launcher, so build it with PyInstaller's own waf script from the source package.
         run: |
-          python -m pip install --upgrade pip wheel
+          python -m pip install --upgrade pip wheel setuptools
           python -m pip install aiohttp pywebview
-          python -m pip install --no-binary pyinstaller --no-cache-dir pyinstaller
+          python -m pip download --no-binary :all: --no-deps -d pyi_src pyinstaller
+          $tgz = Get-ChildItem pyi_src\pyinstaller-*.tar.gz | Select-Object -First 1
+          tar -xzf $tgz.FullName -C pyi_src
+          $src = Get-ChildItem pyi_src -Directory | Select-Object -First 1
+          Push-Location "$($src.FullName)\bootloader"
+          python ./waf all --target-arch=64bit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          python -m pip install $src.FullName
       - name: Stamp the build number
         run: Set-Content -Path common/version.py -Value "BUILD = ${{ github.run_number }}"
       - name: Build the app (folder, not a self-extracting single exe)
