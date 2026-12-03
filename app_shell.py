@@ -105,8 +105,8 @@ function renderUpd(){
   if(u.restarting){t='Restarting…';sub='Multicram will open again in a moment.'}
   else if(u.checking)t='Checking…';
   else if(u.installing)t='Downloading '+(u.latest_name||'the update')+'…';
-  else if(u.available){t=(u.latest_name||'A new build')+' is out';sub='You have build '+u.build+'. Installing closes Multicram and opens the new one; your settings stay.'}
-  else if(!u.frozen){t='Running from source';sub='Updates install themselves in the Multicram.exe from the downloads page.'}
+  else if(u.available){t=(u.latest_name||'A new build')+' is out';sub='You have build '+u.build+'. Installing closes Multicram, updates it and opens it again; your settings stay.'}
+  else if(!u.frozen){t='Running from source';sub='Updates install themselves in the Multicram you install from the downloads page.'}
   else if(u.latest!=null){t='You’re up to date';sub='Build '+u.build+' is the newest.'}
   else{t='Check for updates';sub='You have build '+u.build+'.'}
   $('upd_t').textContent=t;$('upd_sub').textContent=sub;

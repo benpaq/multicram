@@ -1,6 +1,6 @@
 # Every push to main: build Multicram.exe on GitHub's Windows machines and publish it as the
 # newest release.
-# The download link https://github.com/<owner>/<repo>/releases/latest/download/Multicram.exe
+# The download link https://github.com/<owner>/<repo>/releases/latest/download/Multicram-Setup.exe
 # always points at the newest build.
 name: Build and publish Multicram
 on:
@@ -20,10 +20,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip aiohttp pywebview pyinstaller
+      - name: Install tools (PyInstaller with a freshly compiled launcher)
+        # A launcher compiled from source doesn't match the prebuilt one antivirus engines
+        # have seen in malware, which avoids most false "virus detected" warnings.
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install aiohttp pywebview
+          python -m pip install --no-binary pyinstaller --no-cache-dir pyinstaller
       - name: Stamp the build number
         run: Set-Content -Path common/version.py -Value "BUILD = ${{ github.run_number }}"
-      - run: python -m PyInstaller --noconfirm --onefile --windowed --name Multicram --paths . --paths guest multicram.py
+      - name: Build the app (folder, not a self-extracting single exe)
+        run: python -m PyInstaller --noconfirm --onedir --windowed --name Multicram --paths . --paths guest multicram.py
+      - name: Build the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc installer\multicram.iss /DAppBuild=${{ github.run_number }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Source zip
         run: git archive --format=zip --prefix=multicram/ -o Multicram-source.zip HEAD
       - uses: softprops/action-gh-release@v2
@@ -33,5 +48,5 @@ jobs:
           body: ${{ github.event.head_commit.message }}
           make_latest: true
           files: |
-            dist/Multicram.exe
+            dist/Multicram-Setup.exe
             Multicram-source.zip

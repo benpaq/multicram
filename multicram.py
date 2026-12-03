@@ -264,17 +264,17 @@ class MulticramApp:
         if why:
             return web.json_response({"ok": False, "error": why})
         try:
-            exe = await self.updater.install()
+            cmd = await self.updater.install()
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)})
-        asyncio.get_running_loop().call_later(0.4, self.restart_into, exe)
+        asyncio.get_running_loop().call_later(0.4, self.restart_into, cmd)
         return web.json_response({"ok": True})
 
-    def restart_into(self, exe):
-        """Start the new exe (it waits for this one to let go of the port), then close this window."""
+    def restart_into(self, cmd):
+        """Start the installer (it replaces the files and reopens Multicram), then close this window."""
         import subprocess
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([exe, "--after-update"], close_fds=True, creationflags=flags)
+        subprocess.Popen(cmd, close_fds=True, creationflags=flags)
         if self.window is not None:
             self.window.destroy()
         else:

@@ -1,12 +1,10 @@
-"""Check for updates: asks GitHub for the newest Multicram build and, in the exe, swaps itself for it.
-
-Windows won't overwrite a running exe but will rename it, so the swap is:
-Multicram.exe -> Multicram.exe.old, the new download -> Multicram.exe, start it, quit. The new one
-deletes the .old file when it starts.
+"""Check for updates: asks GitHub for the newest Multicram build, downloads its installer and runs it
+silently. The installer closes this copy, replaces the program files (settings are kept) and reopens it.
 """
 import asyncio
 import os
 import sys
+import tempfile
 import time
 
 import aiohttp
@@ -14,7 +12,8 @@ import aiohttp
 from common.version import BUILD
 
 REPO = "benpaq/multicram"
-ASSET = "Multicram.exe"
+ASSET = "Multicram-Setup.exe"
+SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE = "https://downloads.armeniabot.com"
 HEADERS = {"User-Agent": "Multicram-updater", "Accept": "application/vnd.github+json"}
@@ -32,7 +31,11 @@ def build_of(tag):
 
 
 def cleanup_old():
-    """Run at startup: remove the exe left behind by the last update."""
+    """Run at startup: tidy up after older self-swapping builds and leftover installer downloads."""
+    try:
+        os.remove(os.path.join(tempfile.gettempdir(), ASSET))
+    except OSError:
+        pass
     if frozen():
         try:
             os.remove(sys.executable + ".old")
@@ -75,7 +78,7 @@ class Updater:
         return s
 
     async def install(self):
-        """Download the new exe next to this one and swap them. Returns the path to start."""
+        """Download the newest installer. Returns the command that installs it silently and reopens Multicram."""
         s = self.state
         if not frozen():
             raise RuntimeError(f"You're running from source. Download the app from {PAGE}")
@@ -85,8 +88,8 @@ class Updater:
                 raise RuntimeError("You already have the newest build.")
         async with self._lock:
             s.update(installing=True, progress=0, error="")
-            exe = sys.executable
-            tmp, old = exe + ".download", exe + ".old"
+            dest = os.path.join(tempfile.gettempdir(), ASSET)
+            tmp = dest + ".part"
             try:
                 want = int(self._asset.get("size") or 0)
                 got = 0
@@ -105,22 +108,10 @@ class Updater:
                     head = f.read(2)
                 if head != b"MZ" or (want and got != want):
                     raise RuntimeError("the download came out incomplete")
-                try:
-                    os.remove(old)
-                except OSError:
-                    pass
-                os.replace(exe, old)
-                try:
-                    os.replace(tmp, exe)
-                except Exception:
-                    os.replace(old, exe)   # put the working one back
-                    raise
+                os.replace(tmp, dest)
                 s.update(progress=100, restarting=True, available=False)
-                self.note(f"Installed {s['latest_name']}; restarting")
-                return exe
-            except PermissionError:
-                s["error"] = f"Windows won't let Multicram replace itself in this folder. Download it from {PAGE}"
-                raise RuntimeError(s["error"])
+                self.note(f"Installing {s['latest_name']}; Multicram will reopen")
+                return [dest] + SILENT
             except Exception as e:
                 s["error"] = f"Update failed: {e}. Your current version still works."
                 raise RuntimeError(s["error"])

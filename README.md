@@ -215,7 +215,7 @@ With **Whole screen** and *Record the game's sound*, the question picks which ga
 **Ports:** only TCP 9001 on the host, the same port live mode uses. The Record room and live hosting can't run at the same time.
 
 ## Updates
-Click **Check for updates** at the top of the window. If there's a newer build, you'll see what's new and an **Install and restart** button: Multicram downloads the new exe, swaps it in, and reopens with your settings. It also checks quietly once at startup; the button turns green when an update is waiting. Stop any live show or leave the recording room first. Everything is also at https://downloads.armeniabot.com
+Click **Check for updates** at the top of the window. If there's a newer build, you'll see what's new and an **Install and restart** button: Multicram downloads the new installer, runs it silently, and reopens with your settings. It also checks quietly once at startup; the button turns green when an update is waiting. Stop any live show or leave the recording room first. Everything is also at https://downloads.armeniabot.com
 
 ## Troubleshooting
 - **Guest video says "waiting" while the guest is connected:** UDP 9000 isn't forwarded, or Windows Firewall is blocking it.
@@ -225,8 +225,8 @@ Click **Check for updates** at the top of the window. If there's a newer build, 
 - **Remove everything:** delete the `Multicram …` scenes. On the guest side, also delete the `Multicram Feed` scene and the `Multicram` profile.
 
 ## Building the .exe files
-**Option A, on GitHub (no Python needed):** every push to `main` builds `Multicram.exe` on GitHub's Windows machines (`.github/workflows/build.yml`) and publishes it as the newest release, along with a source zip. This link always gets the newest build (the repository must be public for downloads without signing in):
-`https://github.com/benpaq/multicram/releases/latest/download/Multicram.exe`
+**Option A, on GitHub (no Python needed):** every push to `main` builds Multicram on GitHub's Windows machines (`.github/workflows/build.yml`), wraps it in an installer, and publishes `Multicram-Setup.exe` as the newest release, along with a source zip. The installer puts Multicram in your user folder (no admin prompt), adds a Start menu entry, and keeps your settings across updates. This link always gets the newest build (the repository must be public for downloads without signing in):
+`https://github.com/benpaq/multicram/releases/latest/download/Multicram-Setup.exe`
 
 **Option B, on your PC:** double-click `build_windows.bat` on any Windows 10/11 PC. If Python isn't installed, it offers to install Python 3.12 for you (per-user, through winget), then builds. It makes `dist\Multicram.exe`, one self-contained file. Send the same file to your guest.
 
