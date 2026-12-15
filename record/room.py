@@ -190,6 +190,7 @@ class RecordRoom:
                 elif t == "rec":
                     if m.get("state") == "started":
                         peer.rec["started"] = float(m["at"]) - peer.offset  # into host clock
+                        peer.rec["plugin"] = bool(m.get("plugin"))
                     elif m.get("state") == "stopped":
                         peer.rec["file"] = m.get("file", "")
         finally:
@@ -328,10 +329,13 @@ class RecordRoom:
     def write_session_log(self):
         """Who recorded what, and how far each file's start is from the first one (for lining up in your editor)."""
         parts = [{"name": self.cfg.get("rec_name") or "Host", "role": "host", "file": self.rig.last_file,
-                  "started": self.rig.file_start or self.rig.rec_started, "game": self.rig.picked}]
+                  "started": self.rig.file_start or self.rig.rec_started, "game": self.rig.picked,
+                  "start_measured_by": "OBS plugin (first frame)" if self.rig.used_plugin
+                  else "OBS record duration"}]
         for p in self.peers.values():
             parts.append({"name": p.name, "role": "guest", "file": p.rec.get("file", "(on their PC)"),
-                          "started": p.rec.get("started"), "game": p.picked, "clock_offset_ms": round(p.offset * 1000),
+                          "started": p.rec.get("started"), "game": p.picked,
+                          "start_measured_by": "OBS plugin (first frame)" if p.rec.get("plugin") else "OBS record duration", "clock_offset_ms": round(p.offset * 1000),
                           "ping_ms": p.rtt, "clock_error_ms": p.clock_err_ms})
         starts = [x["started"] for x in parts if x.get("started")]
         first = min(starts) if starts else None
@@ -503,7 +507,7 @@ class RecordRoom:
                 if self.rig.recording and self.rig.rec_started:
                     break
                 await asyncio.sleep(0.1)
-            await self._send(self._ws, {"type": "rec", "state": "started",
+            await self._send(self._ws, {"type": "rec", "state": "started", "plugin": self.rig.used_plugin,
                                         "at": self.rig.file_start or self.rig.rec_started or time.time()})
         except Exception as e:
             self.rig.error = f"Recording didn't start: {e}"

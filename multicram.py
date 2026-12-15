@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import time
 import webbrowser
 
 from aiohttp import web
@@ -19,6 +20,7 @@ from app_shell import SHELL_HTML  # noqa: E402
 from record.room import RecordRoom  # noqa: E402
 from record.record_ui import RECORD_HTML  # noqa: E402
 from common.updater import Updater, cleanup_old  # noqa: E402
+from common.obs_plugin import PluginLink  # noqa: E402
 
 PORT = H.DEFAULT_DOCK_PORT  # 8787: the window and the OBS dock (http://127.0.0.1:8787/host/)
 
@@ -84,6 +86,7 @@ class MulticramApp:
         self.room = RecordRoom(self.rcfg, self.rcfg.save, lambda: (self.host.cfg.get("public_host"),
                                                                     self.host.cfg["control_port"]), note=H.log)
         self.updater = Updater(note=H.log)
+        self.plugin = PluginLink(self.rcfg, self.dock_status, self.plugin_action, self.mono_inputs, note=H.log)
         in_room = lambda: self.room.rig.inside or self.room.open or self.room.role == "guest" and self.room.link_status == "in room"  # noqa: E731
         self.host.guest_busy = lambda: self.guest.core.active or self.guest.core.busy or in_room()
         self.guest.hosting_busy = lambda: self.host.enabled or in_room()
@@ -247,7 +250,94 @@ class MulticramApp:
             "rec_recording": self.room.rig.recording,
             "update": self.updater.state,
             "update_busy": self.update_busy(),
+            "plugin": self.plugin.state(),
         })
+
+    # ------------------------------------------------------------ OBS plugin: dock, hotkeys, mono
+    def mono_inputs(self):
+        """Every mic Multicram uses is recorded and streamed in mono."""
+        out = []
+        if self.host.enabled and self.host.cfg.get("host_mic"):
+            out.append(self.host.cfg["host_mic"])
+        if self.guest.core.active and self.guest.core.cfg.get("mic_input"):
+            out.append(self.guest.core.cfg["mic_input"])
+        return out
+
+    def dock_status(self):
+        """What the Multicram panel inside OBS shows, refreshed every second."""
+        h, g, r = self.host, self.guest.core, self.room
+        st = {"app_path": sys.executable if getattr(sys, "frozen", False) else "", "color": "grey",
+              "title": "Multicram is open", "detail": "Pick Host, Guest or Record in Multicram.", "actions": []}
+        names = {"host": "you", "guest": "the guest", "both": "both of you", "idle": "the quiet layout"}
+        if r.role == "host" and r.open:
+            ses = r.session or {}
+            state = ses.get("state")
+            n = len(r.peers) + 1
+            if state == "picking":
+                st.update(title="Picking games…", color="amber",
+                          detail="Still picking: " + ", ".join(r.still_picking()),
+                          actions=[{"id": "record_cancel", "label": "Cancel"}])
+            elif state in ("arming", "countdown"):
+                st.update(title="Starting…", color="amber", detail="Everyone starts together.")
+            elif state == "recording":
+                secs = int(time.time() - (ses.get("started") or time.time()))
+                st.update(title=f"Recording {secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}", color="red",
+                          detail=f"{n} {'person' if n == 1 else 'people'} recording.",
+                          actions=[{"id": "record_stop", "label": "Stop recording"}])
+            elif state == "stopping":
+                st.update(title="Stopping…", color="amber", detail="Waiting for everyone's files.")
+            else:
+                ok, problems = r.everyone_ready()
+                st.update(title="Recording room open", color="green" if ok else "amber",
+                          detail=f"{n} in the room. " + ("Everyone's ready." if ok else (problems[0] if problems else "")),
+                          actions=[{"id": "record_start", "label": "Start recording", "primary": True}] if ok else [])
+        elif r.role == "guest" and r.link_status == "in room":
+            host = (r.host_info or {}).get("name") or "the host"
+            if r.rig.recording:
+                st.update(title="Recording", color="red", detail=f"{host} starts and stops it.")
+            else:
+                st.update(title="In the recording room", color="green", detail=f"Waiting for {host} to press Record.")
+        elif h.enabled:
+            forced = bool(h.switcher.forced) or not h.switcher.auto
+            on = names.get(h.visible_layout or "", "nothing yet")
+            st.update(title=("Live: " if h.streaming else "On screen: ") + on, color="red" if h.streaming else "green",
+                      detail=("Pinned. Press Auto switching to go back." if forced else "Switching automatically.")
+                      + ("" if h.guest_ws else " Waiting for the guest."),
+                      actions=[{"id": "show_host", "label": "Show me"}, {"id": "show_guest", "label": "Show guest"},
+                               {"id": "show_both", "label": "Show both"}, {"id": "show_idle", "label": "Show quiet layout"},
+                               {"id": "auto", "label": "Auto switching", "primary": forced}])
+        elif g.active:
+            ok = g.host_status == "connected"
+            st.update(title="Connected to the host" if ok else "Connecting to the host…",
+                      color="green" if ok else "amber", detail="The host runs the show.")
+        return st
+
+    async def plugin_action(self, name):
+        """An OBS hotkey or a button in the OBS dock."""
+        h, r = self.host, self.room
+        layouts = {"show_host": "host", "show_guest": "guest", "show_both": "both", "show_idle": "idle"}
+        if name in layouts and h.enabled:
+            await h.dock_command({"cmd": "force", "layout": layouts[name]})
+        elif name == "auto" and h.enabled:
+            await h.dock_command({"cmd": "auto", "on": True})
+        elif r.role == "host" and r.open:
+            state = (r.session or {}).get("state")
+            if name == "record_toggle":
+                name = "record_stop" if state in ("recording", "picking") else "record_start"
+            if name == "record_start":
+                await r.record_start()
+            elif name == "record_stop":
+                await r.record_stop()
+            elif name == "record_cancel":
+                await r.record_cancel()
+
+    async def plugin_install(self, request):
+        self.plugin.try_install()
+        if self.plugin.state()["up_to_date"]:
+            return web.json_response({"ok": True})
+        if self.plugin.needs_admin and self.plugin.install_with_prompt():
+            return web.json_response({"ok": True, "prompted": True})
+        return web.json_response({"ok": False, "error": self.plugin.error or "Couldn't install the OBS plugin."})
 
     def update_busy(self):
         h, g = self.host, self.guest.core
@@ -296,6 +386,7 @@ class MulticramApp:
         app.router.add_post("/app/settings", self.settings)
         app.router.add_post("/app/update/check", self.update_check)
         app.router.add_post("/app/update/install", self.update_install)
+        app.router.add_post("/app/plugin/install", self.plugin_install)
         self.host.add_routes(app, "/host")
         self.guest.add_routes(app, "/guest")
         app.router.add_get("/record", lambda r: web.HTTPFound("/record/"))
@@ -311,6 +402,7 @@ class MulticramApp:
         asyncio.create_task(self.rec_push_loop())
         asyncio.create_task(self.room.rig.recover())
         asyncio.create_task(self.updater.background())
+        self.plugin.start()
         if self.room.role == "guest" and self.rcfg.get("rec_invite"):
             try:
                 await self.room.join(self.rcfg["rec_invite"], self.rcfg.get("rec_name", ""))

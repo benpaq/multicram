@@ -191,6 +191,7 @@ SETUP_TEMPLATE = r"""
 <select data-in="rec_encoder"><option>NVIDIA (NVENC)</option><option>AMD</option><option>Intel QuickSync</option><option>CPU (x264)</option></select>
 <label class="check" style="margin-top:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" data-beeps> Countdown beeps <button type="button" class="info" data-tip="Countdown beeps|When recording starts, this PC beeps 3, 2, 1 and a higher GO tone, so you hear the countdown even inside a full-screen game. Wear headphones so your mic doesn't pick them up.">i</button></label>
 <div class="small badline" data-k="encwarn" style="margin-top:8px" hidden></div>
+<div class="small okline" data-k="plugin" style="margin-top:8px" hidden>OBS plugin on: your mic is set to mono and recordings use Multicram’s own output, with exact start times. <button type="button" class="info" data-tip="OBS plugin|Multicram’s OBS plugin is loaded in this OBS. It ticks Mono on your recording mic, records with the settings above on its own output (OBS’s Record button stays free) and notes exactly when each file’s first frame was taken, so the session log lines everyone up to the frame.">i</button></div>
 <div class="small" data-k="ready" style="margin-top:10px"></div>
 """
 
@@ -248,6 +249,7 @@ function fillSetup(box,s,role){
   const fr=box.querySelector('[data-k=free]');fr.textContent=me.free_gb!=null?`${me.free_gb} GB free there`+(me.free_gb<20?'. That’s low for a long recording.':''):'';
   fr.className='small '+(me.free_gb!=null&&me.free_gb<20?'badline':'dim');
   const bp=box.querySelector('[data-beeps]');if(document.activeElement!==bp)bp.checked=me.beeps!==false;
+  box.querySelector('[data-k=plugin]').hidden=!me.plugin;
   const ew=box.querySelector('[data-k=encwarn]');ew.textContent=me.enc_warning||'';ew.hidden=!me.enc_warning;
   const rd=box.querySelector('[data-k=ready]');rd.textContent=me.ready?'You’re ready.':'Still needed: '+me.missing.join(', ')+'.';rd.className='small '+(me.ready?'okline':'dim')}
 

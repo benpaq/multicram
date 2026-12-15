@@ -27,6 +27,9 @@ jobs:
       - name: Build the plugin
         working-directory: obs-plugin
         run: |
+          $spec = Get-Content buildspec.json -Raw | ConvertFrom-Json
+          $spec.version = "1.0.${{ github.run_number }}"
+          $spec | ConvertTo-Json -Depth 10 | Set-Content buildspec.json
           cmake --preset windows-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build --preset windows-x64 --config RelWithDebInfo --parallel
@@ -41,6 +44,7 @@ jobs:
           Copy-Item "$src\bin\64bit\multicram-obs.dll" "$dst\multicram-obs.dll"
           Copy-Item "$src\bin\64bit\multicram-obs.dll" "$dst\bin\64bit\multicram-obs.dll"
           Copy-Item -Recurse "$src\data" "$dst\data"
+          Set-Content -Path "$dst\version.txt" -Value "1.0.${{ github.run_number }}" -NoNewline
           Get-ChildItem -Recurse obs-plugin-pkg | Select-Object FullName, Length | Format-Table -AutoSize
       - uses: actions/upload-artifact@v4
         with:

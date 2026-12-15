@@ -214,6 +214,19 @@ With **Whole screen** and *Record the game's sound*, the question picks which ga
 
 **Ports:** only TCP 9001 on the host, the same port live mode uses. The Record room and live hosting can't run at the same time.
 
+## OBS plugin (installed with Multicram)
+Multicram comes with a small OBS plugin, **Multicram for OBS**, and copies it into OBS's plugin folder by itself (`C:\ProgramData\obs-studio\plugins\multicram-obs`). Restart OBS once and it's on. It needs OBS 31 or newer; without it, everything works the way it did before.
+
+What it adds:
+- **A Multicram dock in OBS** (Docks menu): shows what's happening (who's on screen when you're live, the recording timer, who's still picking a game) with buttons for it: Show me / Show guest / Show both / Show quiet layout / Auto switching when live, Start / Stop / Cancel for recordings. When Multicram isn't open, it offers to open it.
+- **OBS hotkeys** (Settings → Hotkeys, search "Multicram"): show a layout, go back to automatic switching, start/stop the group recording. OBS hotkeys work while you're in a game.
+- **Automatic mono mics**: it ticks OBS's Mono box on your mic for live shows and recordings.
+- **Its own recording output** for Record mode: your exact settings (MP4, NVENC Constant QP 18, P5, two passes, 2 B-frames, AAC on tracks 1 MIC and 2 GAME) without touching OBS's Record button or profile files. It starts at the shared countdown moment itself and notes exactly when each file's first frame was rendered, so the session log lines everyone up to the frame (`start_measured_by` says which PCs had it).
+
+If Windows won't let Multicram write to OBS's plugin folder, a bar at the top of the window offers an **Install** button (Windows asks once). If OBS is open during an update, the bar tells you to restart OBS.
+
+The plugin's code is in `obs-plugin/` (C and Qt, built with OBS's official plugin template; GPL-2.0).
+
 ## Updates
 Click **Check for updates** at the top of the window. If there's a newer build, you'll see what's new and an **Install and restart** button: Multicram downloads the new installer, runs it silently, and reopens with your settings. It also checks the moment the app opens (and every few hours while it's open); when there's a newer build, a pop-up shows what's new with **Install and restart** and **Later**. Later hides it until the next time you open Multicram; the button stays green so you can install whenever. The pop-up waits while you're live or in a recording room. Stop any live show or leave the recording room first. Everything is also at https://downloads.armeniabot.com
 

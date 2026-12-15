@@ -35,6 +35,11 @@ body{padding:0;display:flex;flex-direction:column;min-height:0;height:100vh;over
 .updp .bar i{display:block;height:100%;background:var(--green);width:0}
 .updp .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .updp .err{color:var(--red);font-size:14px;margin-top:8px}
+.pbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel);font-size:14px}
+.pbar[hidden]{display:none}
+.pbar b{font-weight:600}
+.pbar .grow{flex:1;min-width:200px}
+.pbar button{padding:4px 12px;font-size:14px}
 .updm{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:16px;background:rgba(8,10,14,.55)}
 .updm[hidden]{display:none}
 .updm .box{width:min(460px,100%);max-height:88vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-panel);padding:20px;box-shadow:var(--shadow)}
@@ -65,6 +70,8 @@ SHELL_BODY = r"""
   <span id="themeSwitch"></span>
   <button type="button" class="info" data-tip="Theme|Auto follows your Windows light/dark setting. Light and Dark force one. This applies to the whole app and the OBS dock.">i</button>
 </header>
+<div class="pbar" id="pbar" hidden role="status"><span class="grow" id="pbar_t"></span>
+  <button type="button" class="btn primary" id="pbar_go" hidden>Install</button><button type="button" class="btn" id="pbar_x">Hide</button></div>
 <div class="updm" id="updm" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="updm_t">
   <h2 id="updm_t"><i aria-hidden="true"></i><span id="updm_name"></span></h2>
   <div class="small dim" id="updm_sub"></div>
@@ -112,6 +119,20 @@ async function poll(){
   setTimeout(poll,500)}
 poll();
 
+/* ---------- OBS plugin notices (only when it needs something from you) ---------- */
+let pHidden='',pBusy=false;
+function renderPlugin(p){
+  const bar=$('pbar');if(!p||!p.bundled){bar.hidden=true;return}
+  let key='',html='',go=false;
+  if(p.error){key='err';html=esc(p.error)}
+  else if(p.obs_too_old){key='old';html='<b>Update OBS</b> to version 31 or newer to use Multicram’s OBS plugin (dock, hotkeys, automatic mono). Everything else still works.'}
+  else if(p.needs_admin){key='admin';go=true;html='<b>Multicram’s OBS plugin</b> needs your OK to go into OBS’s plugin folder. Windows will ask once.'}
+  else if(p.restart_obs){key='restart';html='<b>Restart OBS</b> to turn on Multicram’s OBS plugin: a Multicram dock, OBS hotkeys and automatic mono mics.'}
+  bar.hidden=!key||pHidden===key;if(bar.hidden)return;
+  $('pbar_t').innerHTML=html;$('pbar_go').hidden=!go;$('pbar_go').disabled=pBusy;bar.dataset.key=key}
+$('pbar_x').onclick=()=>{pHidden=$('pbar').dataset.key;$('pbar').hidden=true};
+$('pbar_go').onclick=async()=>{pBusy=true;$('pbar_go').disabled=true;try{const r=await upost('/app/plugin/install');if(!r.ok)$('pbar_t').textContent=r.error}catch(e){}setTimeout(()=>{pBusy=false},8000)};
+
 /* ---------- Check for updates ---------- */
 let U=null,updErr='';
 const upost=p=>fetch(p,{method:'POST'}).then(r=>r.json());
@@ -158,7 +179,7 @@ $('upd_go').onclick=updInstall;$('updm_go').onclick=updInstall;
 $('updm_later').onclick=()=>{modalOpen=false;updErr='';renderModal()};
 document.addEventListener('click',e=>{if(!e.target.closest('.upd'))$('updp').hidden=true});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('updp').hidden=true;if(modalOpen&&U&&!U.installing&&!U.restarting){modalOpen=false;renderModal()}}});
-(function updLoop(){fetch('/app/status',{cache:'no-store'}).then(r=>r.json()).then(s=>{if(s.update){U=s.update;maybePop(s);renderUpd()}}).catch(()=>{}).finally(()=>setTimeout(updLoop,1000))})();
+(function updLoop(){fetch('/app/status',{cache:'no-store'}).then(r=>r.json()).then(s=>{if(s.update){U=s.update;maybePop(s);renderUpd()}renderPlugin(s.plugin)}).catch(()=>{}).finally(()=>setTimeout(updLoop,1000))})();
 """
 
 SHELL_HTML = ("<!DOCTYPE html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><title>Multicram</title>"

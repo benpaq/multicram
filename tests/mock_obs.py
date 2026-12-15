@@ -1,4 +1,5 @@
 """A fake OBS (obs-websocket v5) good enough to exercise both apps end to end."""
+import asyncio
 import base64
 import hashlib
 import json
@@ -24,6 +25,11 @@ class MockOBS:
         self.media_state = "OBS_MEDIA_STATE_PLAYING"
         self.projectors = []
         self.config_dir = None     # like %APPDATA%/obs-studio, when a test wants profiles on disk
+        self.plugin = False        # True: behaves like OBS with Multicram's plugin loaded
+        self.prec = {"active": False, "scheduled": False, "path": "", "last_file": "", "last_error": ""}
+        self.plugin_req = None
+        self.dock = None
+        self.mono = set()
 
     # helpers to build initial state
     def add_scene(self, name):
@@ -58,6 +64,50 @@ class MockOBS:
             except Exception:
                 pass
 
+    async def vendor_event(self, etype, data):
+        await self.emit("VendorEvent", {"vendorName": "multicram", "eventType": etype, "eventData": data}, 1 << 9)
+
+    async def _plugin(self, rt, d):
+        import time as _t
+        if rt == "version":
+            return {"protocol": 1, "plugin_version": "1.0.test", "obs_version": "31.1.1"}
+        if rt == "set_mono":
+            if d.get("inputName") not in self.inputs:
+                return {"ok": False, "error": "no source with that name"}
+            self.mono.add(d["inputName"])
+            return {"ok": True, "mono": True}
+        if rt == "set_status":
+            self.dock = d
+            return {"ok": True}
+        if rt == "rec_start":
+            if self.prec["active"] or self.prec["scheduled"]:
+                return {"ok": False, "error": "Multicram is already recording"}
+            self.plugin_req = d
+            at = (d.get("at_epoch_ms") or 0) / 1000.0 or _t.time()
+            self.prec.update(scheduled=True, path=d["path"], last_error="", frames=0, dropped=0)
+            self.prec.pop("first_frame_epoch_ms", None)
+
+            async def go():
+                await asyncio.sleep(max(0.0, at - _t.time()))
+                if not self.prec["scheduled"]:
+                    return
+                await asyncio.sleep(0.04)   # encoder start-up, then the next rendered frame
+                self.prec.update(active=True, scheduled=False, first_frame_epoch_ms=_t.time() * 1000.0 - 3.0)
+            asyncio.ensure_future(go())
+            return {"ok": True, "encoder": d["video_encoders"][0]["id"]}
+        if rt == "rec_stop":
+            if self.prec["active"]:
+                self.prec.update(active=False, last_file=self.prec["path"])
+            self.prec["scheduled"] = False
+            return {"ok": True}
+        if rt == "rec_status":
+            st = dict(self.prec)
+            if st["active"]:
+                st["frames"] = 600
+                st["dropped"] = 3
+            return st
+        raise ValueError(604)
+
     async def meters(self, levels):  # levels: {inputName: mul}
         await self.emit("InputVolumeMeters", {"inputs": [
             {"inputName": n, "inputLevelsMul": [[v, v, v], [v, v, v]]} for n, v in levels.items()]}, 1 << 16)
@@ -66,6 +116,11 @@ class MockOBS:
     async def handle(self, rt, d):
         self.log.append(rt)
         S, I = self.scenes, self.inputs
+        if rt == "CallVendorRequest":
+            if not self.plugin or d.get("vendorName") != "multicram":
+                raise ValueError(703)
+            return {"vendorName": "multicram", "requestType": d.get("requestType"),
+                    "responseData": await self._plugin(d.get("requestType"), d.get("requestData") or {})}
         if rt == "GetVersion":
             return {"obsVersion": "31.0.0", "obsWebSocketVersion": "5.5.0"}
         if rt == "GetSceneList":

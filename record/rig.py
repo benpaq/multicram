@@ -12,6 +12,7 @@ import os
 import shutil
 import time
 
+from common.obs_plugin import probe as plugin_probe, vendor_call
 from common.obsws import OBSClient, OBSError, read_local_obs_ws_config, SUB_ALL_LOW, SUB_INPUT_VOLUME_METERS
 from common.proto import MonoCheck, peak_db_from_meter
 from common import obs_sources as OS
@@ -135,6 +136,11 @@ class RecordRig:
         self.items = {}                  # dropdown choices per role
         self.picked = None               # label of the game picked for this recording (asked at Record time)
         self.enc_warning = ""            # set if the encoder details couldn't be written
+        self.plugin = None               # Multicram's OBS plugin info when this OBS has it loaded
+        self.via_plugin = False          # this recording runs on the plugin's own output
+        self.used_plugin = False         # the last recording did
+        self._plugin_stats = {}
+        self._plugin_err = ""
         self.error = ""
         self._lock = asyncio.Lock()
 
@@ -160,10 +166,12 @@ class RecordRig:
             obs.on("RecordStateChanged", self._rec_state)
             obs.on("__disconnected__", self._lost)
             self.obs_status = "connected"
+            self.plugin = await plugin_probe(obs)
             return True
 
     def _lost(self, _):
         self.obs, self.obs_status, self.recording = None, "OBS closed", False
+        self.plugin, self.via_plugin = None, False
 
     def _meters(self, data):
         c = self.cfg
@@ -179,6 +187,8 @@ class RecordRig:
         self.game_db = g
 
     def _rec_state(self, data):
+        if self.via_plugin:   # OBS's own Record button; Multicram's recording runs on the plugin
+            return
         st = data.get("outputState", "")
         if st == "OBS_WEBSOCKET_OUTPUT_STARTED" or (data.get("outputActive") and not st):
             self.recording, self.rec_started = True, time.time()
@@ -253,7 +263,19 @@ class RecordRig:
         c[f"rec_{role}_value"] = res["value"]
         self.save()
         self.items[role] = res["items"]
+        if role == "mic":
+            await self.force_mono()
         return {"items": res["items"], "value": res["value"], "error": ""}
+
+    async def force_mono(self):
+        """Mics are recorded mono. With the OBS plugin that's a box Multicram can tick itself."""
+        if self.plugin and self.obs and self.cfg.get("rec_mic") and self.cfg.get("rec_mic") != "none":
+            try:
+                r = await vendor_call(self.obs, "set_mono", {"inputName": SRC["mic"], "mono": True})
+                return bool(r.get("mono"))
+            except Exception:
+                return False
+        return False
 
     # ------------------------------------------------------------ the game, picked when Record is pressed
     def pick_target(self):
@@ -405,7 +427,8 @@ class RecordRig:
         else:
             self.enc_warning = ("Couldn't find OBS's profile folder, so the encoder details (Constant QP 18, "
                                 "P5, two passes) weren't applied. OBS uses that encoder's defaults.")
-            self.note(self.enc_warning)
+            if not self.plugin:   # with the plugin, its own output carries these settings
+                self.note(self.enc_warning)
         if away:
             await obs.call("SetCurrentProfile", {"profileName": REC_PROFILE})
             await asyncio.sleep(0.3)
@@ -415,6 +438,7 @@ class RecordRig:
         await self.relayout()
         await obs.call("SetCurrentProgramScene", {"sceneName": REC_SCENE})
         await self.route_tracks()
+        await self.force_mono()
         self.inside = True
         c["rec_inside"] = True
         self.save()
@@ -438,9 +462,76 @@ class RecordRig:
         c["rec_tracks_backup"] = backup
         self.save()
 
+    def _plugin_request(self, at_epoch):
+        c = self.cfg
+        kind = ENCODERS.get(c.get("rec_encoder", "NVIDIA (NVENC)"), "nvenc")
+        ids = {"nvenc": ["obs_nvenc_h264_tex", "jim_nvenc", "ffmpeg_nvenc"],
+               "amd": ["h264_texture_amf", "amd_amf_h264"],
+               "qsv": ["obs_qsv11_v2", "obs_qsv11"], "x264": ["obs_x264"]}[kind]
+        _, settings = encoder_for(kind, 31)
+        safe = "".join(ch for ch in c.get("rec_name", "me") if ch.isalnum() or ch in " -_")[:30] or "me"
+        stamp = time.strftime("%Y-%m-%d %H-%M-%S", time.localtime(at_epoch or time.time()))
+        return {"path": os.path.join(c["rec_folder"], f"Multicram {stamp} {safe}.{REC_CONTAINER}"),
+                "video_encoders": [{"id": i} for i in ids], "video_settings": settings, "audio_bitrate": 160,
+                "tracks": [{"mixer": 0}, {"mixer": 1}], "at_epoch_ms": at_epoch * 1000.0 if at_epoch else 0}
+
+    async def _plugin_watch(self):
+        while self.via_plugin and self.obs and self.obs.is_connected:
+            try:
+                st = await vendor_call(self.obs, "rec_status")
+            except Exception:
+                await asyncio.sleep(0.5)
+                continue
+            self._plugin_stats = st
+            active = bool(st.get("active"))
+            if active and not self.recording:
+                self.recording, self.rec_started = True, time.time()
+            if st.get("first_frame_epoch_ms") and not self.file_start:
+                self.file_start = float(st["first_frame_epoch_ms"]) / 1000.0
+            if st.get("last_error"):
+                self._plugin_err = st["last_error"]
+            if not active and not st.get("scheduled"):
+                if self.recording or self._plugin_err:
+                    self.recording = False
+                    self.last_file = st.get("last_file") or self.last_file
+                    self.via_plugin = False
+                    return
+            await asyncio.sleep(0.25)
+
+    async def _start_with_plugin(self, at_epoch):
+        """The plugin waits for the start moment itself, starts its own output, and reports the
+        exact moment the file's first frame was rendered."""
+        self._plugin_err, self._plugin_stats = "", {}
+        try:
+            r = await vendor_call(self.obs, "rec_start", self._plugin_request(at_epoch))
+        except Exception as e:
+            r = {"ok": False, "error": str(e)}
+        if not r.get("ok"):
+            self.note(f"OBS plugin couldn't record ({r.get('error')}); using OBS's Record instead")
+            return False
+        self.via_plugin = True
+        if at_epoch:
+            self.countdown_at = at_epoch
+            self.beeps(at_epoch)
+        asyncio.create_task(self._plugin_watch())
+        deadline = (at_epoch or time.time()) + 8
+        while time.time() < deadline and not (self.recording and self.file_start) and not self._plugin_err:
+            await asyncio.sleep(0.05)
+        if self.recording:
+            if not self.file_start:
+                self.file_start = self.rec_started
+            return True
+        self.note(f"OBS plugin recording didn't start ({self._plugin_err or 'no answer'}); using OBS's Record instead")
+        self.via_plugin = False
+        return False
+
     async def start(self, at_epoch=None):
         """Start at exactly at_epoch (this PC's clock), then measure when the file really began."""
         self.file_start = None
+        self.used_plugin = False
+        if self.plugin and await self._start_with_plugin(at_epoch):
+            self.used_plugin = True
+            return
         if at_epoch:
             self.countdown_at = at_epoch
             self.beeps(at_epoch)
@@ -486,6 +577,16 @@ class RecordRig:
                 loop.call_later(when - time.time(), lambda h=hz, m=ms: loop.run_in_executor(None, winsound.Beep, h, m))
 
     async def stop(self):
+        if self.via_plugin and self.obs:
+            try:
+                await vendor_call(self.obs, "rec_stop")
+            except Exception:
+                pass
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                if not self.recording:
+                    break
+            return
         if self.obs and (await self.obs.call("GetRecordStatus")).get("outputActive"):
             await self.obs.call("StopRecord")
             for _ in range(50):
@@ -539,6 +640,8 @@ class RecordRig:
         total = st.get("renderTotalFrames") or 0
         if total:
             out["dropped_pct"] = round(100.0 * (st.get("renderSkippedFrames", 0) + st.get("outputSkippedFrames", 0)) / total, 2)
+        if self.via_plugin and self._plugin_stats.get("frames"):
+            out["dropped_pct"] = round(100.0 * self._plugin_stats.get("dropped", 0) / self._plugin_stats["frames"], 2)
         if self.recording and self.rec_started:
             out["duration"] = int(time.time() - self.rec_started)
         return out
@@ -558,4 +661,5 @@ class RecordRig:
                 "encoder": c.get("rec_encoder", "NVIDIA (NVENC)"), "error": self.error,
                 "picked": self.picked, "pick_needed": self.pick_target() is not None,
                 "beeps": c.get("rec_beeps", True),
-                "enc_warning": self.enc_warning, "settings_summary": REC_SUMMARY}
+                "plugin": bool(self.plugin), "via_plugin": self.via_plugin,
+                "enc_warning": "" if self.plugin else self.enc_warning, "settings_summary": REC_SUMMARY}
