@@ -5,7 +5,7 @@
 name: Build and publish Multicram
 on:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -13,7 +13,42 @@ concurrency:
   group: publish
   cancel-in-progress: true
 jobs:
+  plugin:
+    # The OBS plugin (obs-plugin/): built with OBS's official plugin template, against the OBS
+    # version in obs-plugin/buildspec.json. The first run downloads and builds OBS's libraries
+    # (slow); after that they come from the cache.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: obs-plugin/.deps
+          key: obs-deps-${{ hashFiles('obs-plugin/buildspec.json') }}
+      - name: Build the plugin
+        working-directory: obs-plugin
+        run: |
+          cmake --preset windows-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset windows-x64 --config RelWithDebInfo --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build_x64 --prefix release --config RelWithDebInfo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Lay out for OBS (new folder layout for OBS 33+, bin\64bit for older OBS)
+        run: |
+          $src = "obs-plugin\release\multicram-obs"
+          $dst = "obs-plugin-pkg\multicram-obs"
+          New-Item -ItemType Directory -Force "$dst\bin\64bit" | Out-Null
+          Copy-Item "$src\bin\64bit\multicram-obs.dll" "$dst\multicram-obs.dll"
+          Copy-Item "$src\bin\64bit\multicram-obs.dll" "$dst\bin\64bit\multicram-obs.dll"
+          Copy-Item -Recurse "$src\data" "$dst\data"
+          Get-ChildItem -Recurse obs-plugin-pkg | Select-Object FullName, Length | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-plugin
+          path: obs-plugin-pkg
+
   build:
+    needs: plugin
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +71,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           python -m pip install $src.FullName
+      - uses: actions/download-artifact@v4
+        with:
+          name: obs-plugin
+          path: obs-plugin-pkg
       - name: Stamp the build number
         run: Set-Content -Path common/version.py -Value "BUILD = ${{ github.run_number }}"
       - name: Build the app (folder, not a self-extracting single exe)
@@ -49,6 +88,7 @@ jobs:
       - name: Source zip
         run: git archive --format=zip --prefix=multicram/ -o Multicram-source.zip HEAD
       - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
           name: Multicram build ${{ github.run_number }}

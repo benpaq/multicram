@@ -33,6 +33,8 @@ Name: "desktopicon"; Description: "Make a desktop shortcut"; GroupDescription: "
 
 [Files]
 Source: "..\dist\Multicram\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; the OBS plugin; Multicram copies it into OBS's plugin folder itself (and keeps it up to date)
+Source: "..\obs-plugin-pkg\multicram-obs\*"; DestDir: "{app}\obs-plugin\multicram-obs"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [InstallDelete]
 ; old program files from the previous build (your settings .json files are kept)
